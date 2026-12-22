@@ -35,16 +35,11 @@ Until the first check-in, pass the job's creation time. `check` returns
 
 ## Usage
 
-Requires Rust 1.85 or later. For a local checkout, add these dependencies
-to `Cargo.toml`.
+Requires Rust 1.85 or later.
 
-```toml
-[dependencies]
-cron-due = { path = "../cron-due" }
-chrono = "0.4"
+```sh
+cargo add cron-due@0.1 chrono@0.4
 ```
-
-Once 0.1.0 is on crates.io, use `cargo add cron-due@0.1 chrono@0.4`.
 
 ## Schedules
 
