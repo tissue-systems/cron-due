@@ -636,3 +636,22 @@ fn missed_counts_match_the_calendar_across_clock_changes() {
         }
     }
 }
+
+#[test]
+fn second_precision_across_midnight() {
+    let job: Schedule = "*/10 * * * * *".parse().unwrap();
+    let from = at("2026-01-01T23:59:49.900Z");
+    let to = at("2026-01-02T00:00:10Z");
+    let zone = Zone::utc();
+    let first_missed = at("2026-01-01T23:59:50Z");
+    assert_eq!(job.next_due(zone, from), Some(first_missed));
+    assert_eq!(job.last_due(zone, to), Some(to));
+    assert_eq!(job.runs_between(zone, from, to).count(), 3);
+    assert_eq!(
+        job.check(zone, from, to, Duration::zero()),
+        Some(Status::Overdue {
+            first_missed,
+            missed: 3
+        })
+    );
+}

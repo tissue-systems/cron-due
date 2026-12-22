@@ -20,9 +20,14 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
-mod monitor;
-pub use monitor::Status;
+mod calendar;
 mod field;
+mod monitor;
+#[cfg(feature = "serde")]
+mod serialization;
+#[cfg(feature = "jiff")]
+mod timestamps;
+mod warnings;
 mod zone;
 
 use std::{cmp::Ordering, fmt, str::FromStr};
@@ -30,6 +35,8 @@ use std::{cmp::Ordering, fmt, str::FromStr};
 use chrono::{DateTime, Datelike, Duration, FixedOffset, LocalResult, NaiveDate, Timelike, Utc};
 
 use field::{expand_field, CronField, Values, MAX_FIELD_LEN, MAX_SCHEDULE_LEN, MONTH_NAMES};
+pub use monitor::Status;
+pub use warnings::Warning;
 pub use zone::{Zone, ZoneError};
 
 const DAY_NAMES: &[(&str, u32)] = &[
@@ -111,7 +118,7 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// A five-field cron expression. Sunday is 0 or 7.
+/// A cron expression with optional leading seconds. Sunday is 0 or 7.
 ///
 /// Formatting preserves the field spelling and normalizes whitespace.
 /// Equality compares the expanded fields and the day and clock-change rules.
@@ -120,6 +127,8 @@ pub struct Schedule {
     // Keep the spelling for Display. Expanding stars into lists can change
     // both the day rule and the treatment of clock changes.
     expression: Box<str>,
+    seconds: Values,
+    rules: calendar::MonthRules,
     minutes: Values,
     hours: Values,
     days_of_month: Values,
@@ -141,7 +150,9 @@ impl fmt::Display for Schedule {
 // Aliases such as Sunday, 0 and 7 describe the same schedule.
 impl PartialEq for Schedule {
     fn eq(&self, other: &Self) -> bool {
-        self.minutes == other.minutes
+        self.seconds == other.seconds
+            && self.rules == other.rules
+            && self.minutes == other.minutes
             && self.hours == other.hours
             && self.days_of_month == other.days_of_month
             && self.months == other.months
@@ -155,6 +166,8 @@ impl Eq for Schedule {}
 
 impl std::hash::Hash for Schedule {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.seconds.hash(state);
+        self.rules.hash(state);
         self.minutes.hash(state);
         self.hours.hash(state);
         self.days_of_month.hash(state);
@@ -196,14 +209,21 @@ impl FromStr for Schedule {
         if let Some(c) = expr.chars().find(|c| {
             !(c.is_ascii_alphanumeric()
                 || c.is_ascii_whitespace()
-                || matches!(c, '*' | '-' | '/' | ',' | '?'))
+                || matches!(c, '*' | '-' | '/' | ',' | '?' | '#'))
         }) {
             return Err(invalid(format!("unexpected character {c:?}")));
         }
 
         let fields: Vec<_> = expr.split_whitespace().collect();
-        let [minute, hour, day, month, weekday] = fields.as_slice() else {
-            return Err(invalid(format!("expected 5 fields, got {}", fields.len())));
+        let (second, rest) = match fields.as_slice() {
+            [second, rest @ ..] if rest.len() == 5 => (*second, rest),
+            rest => ("0", rest),
+        };
+        let [minute, hour, day, month, weekday] = rest else {
+            return Err(invalid(format!(
+                "expected 5 or 6 fields, got {}",
+                fields.len()
+            )));
         };
 
         let expand = |spec: &str, field: &CronField| {
@@ -217,11 +237,23 @@ impl FromStr for Schedule {
                 .map_err(|why| invalid(format!("{} field {spec:?}: {why}", field.name)))
         };
 
+        let seconds = expand(
+            second,
+            &CronField {
+                name: "second",
+                ..FIELDS[0]
+            },
+        )?;
+        let mut rules = calendar::MonthRules::default();
         let minutes = expand(minute, &FIELDS[0])?;
         let hours = expand(hour, &FIELDS[1])?;
-        let days_of_month = expand(day, &FIELDS[2])?;
+        let days_of_month = rules
+            .parse(day, &FIELDS[2], false)
+            .map_err(|why| invalid(format!("day-of-month field {day:?}: {why}")))?;
         let months = expand(month, &FIELDS[3])?;
-        let mut days_of_week = expand(weekday, &FIELDS[4])?;
+        let mut days_of_week = rules
+            .parse(weekday, &FIELDS[4], true)
+            .map_err(|why| invalid(format!("day-of-week field {weekday:?}: {why}")))?;
 
         days_of_week.fold_sunday();
 
@@ -234,6 +266,7 @@ impl FromStr for Schedule {
         let match_both_days = is_wildcard(day) || is_wildcard(weekday);
         // February 30 alone is impossible, but `30 feb mon` still runs on Mondays.
         if match_both_days
+            && !rules.includes_month_end()
             && !months
                 .iter()
                 .any(|m| days_of_month.iter().any(|d| d <= days_in(m)))
@@ -243,9 +276,11 @@ impl FromStr for Schedule {
             ));
         }
 
-        let fixed_time = !minute.starts_with('*') && !hour.starts_with('*');
+        let fixed_time = fields.len() == 5 && !minute.starts_with('*') && !hour.starts_with('*');
         Ok(Schedule {
             expression: source.into_boxed_str(),
+            rules,
+            seconds,
             minutes,
             hours,
             days_of_month,
@@ -280,14 +315,14 @@ impl Schedule {
                 };
                 let local = at.naive_utc().checked_add_offset(offset)?;
                 let cutoff = match day.cmp(&local.date()) {
-                    Ordering::Less => 1439,
-                    Ordering::Equal => local.hour() * 60 + local.minute(),
+                    Ordering::Less => 86_399,
+                    Ordering::Equal => local.time().num_seconds_from_midnight(),
                     Ordering::Greater => return None,
                 };
-                let minute = self
-                    .minutes_of_day(0..=cutoff / 60)
+                let second = self
+                    .seconds_of_day(0..=cutoff / 3600)
                     .rfind(|&m| m <= cutoff)?;
-                at_offset(day, minute, offset)
+                at_offset(day, second, offset)
             })
     }
 
@@ -313,32 +348,40 @@ impl Schedule {
                 let local = at.naive_utc().checked_add_offset(offset)?;
                 let floor = match day.cmp(&local.date()) {
                     Ordering::Less => return None,
-                    Ordering::Equal => local.hour() * 60 + local.minute() + 1,
+                    Ordering::Equal => local.time().num_seconds_from_midnight() + 1,
                     Ordering::Greater => 0,
                 };
-                let minute = self.minutes_of_day(floor / 60..=23).find(|&m| m >= floor)?;
-                at_offset(day, minute, offset)
+                let second = self
+                    .seconds_of_day(floor / 3600..=23)
+                    .find(|&m| m >= floor)?;
+                at_offset(day, second, offset)
             })
     }
 
-    fn minutes_of_day(
+    fn seconds_of_day(
         &self,
         hours: std::ops::RangeInclusive<u32>,
     ) -> impl DoubleEndedIterator<Item = u32> + '_ {
         self.hours
             .iter()
             .filter(move |hour| hours.contains(hour))
-            .flat_map(|hour| self.minutes.iter().map(move |minute| hour * 60 + minute))
+            .flat_map(|hour| {
+                self.minutes
+                    .iter()
+                    .map(move |minute| hour * 3600 + minute * 60)
+            })
+            .flat_map(|base| self.seconds.iter().map(move |second| base + second))
     }
 
     fn matches_date(&self, day: NaiveDate) -> bool {
         if !self.months.contains(day.month()) {
             return false;
         }
-        let date = self.days_of_month.contains(day.day());
+        let date = self.days_of_month.contains(day.day()) || self.rules.matches_day(day);
         let weekday = self
             .days_of_week
-            .contains(day.weekday().num_days_from_sunday());
+            .contains(day.weekday().num_days_from_sunday())
+            || self.rules.matches_weekday(day);
         if self.match_both_days {
             date && weekday
         } else {
@@ -375,8 +418,8 @@ impl Schedule {
     }
 
     fn collect_runs(&self, zone: Zone, day: NaiveDate, runs: &mut Vec<DateTime<Utc>>) {
-        for minute in self.minutes_of_day(0..=23) {
-            let Some(local) = day.and_hms_opt(minute / 60, minute % 60, 0) else {
+        for second in self.seconds_of_day(0..=23) {
+            let Some(local) = day.and_hms_opt(second / 3600, second / 60 % 60, second % 60) else {
                 continue;
             };
             match zone.resolve(local) {
@@ -401,8 +444,8 @@ impl Schedule {
     }
 }
 
-fn at_offset(day: NaiveDate, minute: u32, offset: FixedOffset) -> Option<DateTime<Utc>> {
-    let local = day.and_hms_opt(minute / 60, minute % 60, 0)?;
+fn at_offset(day: NaiveDate, second: u32, offset: FixedOffset) -> Option<DateTime<Utc>> {
+    let local = day.and_hms_opt(second / 3600, second / 60 % 60, second % 60)?;
     Some(local.checked_sub_offset(offset)?.and_utc())
 }
 

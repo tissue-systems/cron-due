@@ -1,6 +1,12 @@
 # Which cron expressions work?
 
-Use five fields in this order.
+Use five fields in this order. You can add seconds (0 to 59) at the front.
+Six-field expressions follow the local clock through gaps and repetitions,
+even for fixed times. Debian cron itself uses five fields.
+
+In the day of month field, `L` selects the last day and `LW` the last Monday
+through Friday date. In the weekday field, `5L` selects the last Friday and
+`1#2` the second Monday. A step longer than the field selects only its start.
 
 | Field | Values |
 |---|---|
@@ -58,8 +64,9 @@ each subsequent deadline.
 cargo test --locked --test compatibility -- --include-ignored --nocapture
 ```
 
-Of 599 cases, 391 fall within the supported grammar. The test groups the other
-208 by the first exclusion that applies in `out_of_scope`.
+The current parser runs all 599 cases, or 431 without named zones.
+The Croner comparison uses a subset of 391 five-field cases.
+The table groups the other 208 by the first exclusion from that comparison.
 
 | Excluded syntax | Cases |
 |---|---:|
@@ -69,11 +76,21 @@ Of 599 cases, 391 fall within the supported grammar. The test groups the other
 | Nth weekday (`1#2`) | 24 |
 | Step greater than the field maximum | 10 |
 
-Disabling named zones skips another 109 cases, leaving 282.
+### Testing the Debian daemon
+
+The opt-in test runs Debian cron in a container. A clock shim advances the
+daemon through the two New York clock changes in 2026. It records six job
+starts and compares them with `runs_between`. The host clock stays unchanged.
+
+```sh
+docker build -t cron-due-daemon-test tests/debian
+cargo test --test debian -- --ignored --nocapture
+docker image rm cron-due-daemon-test
+```
 
 ### Comparison with Croner
 
-The runner gives each parser the same 391 cases. It searches backward
+For these 391 cases, the comparison searches backward
 inclusively and forward exclusively. A single sequence can produce multiple
 differences.
 

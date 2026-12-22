@@ -122,9 +122,10 @@ fn compare<C: Calendar>(name: &str, parse: impl Fn(&str, &str) -> Option<C>) -> 
     let mut failures = Vec::new();
     let mut checked = 0;
 
+    let full = name == "cron-due";
     for expr in vectors["rejects"].as_array().unwrap() {
         let expr = expr.as_str().unwrap();
-        if let Some(class) = out_of_scope(expr) {
+        if let Some(class) = out_of_scope(expr).filter(|_| !full) {
             *skipped.entry(class).or_default() += 1;
             continue;
         }
@@ -136,7 +137,7 @@ fn compare<C: Calendar>(name: &str, parse: impl Fn(&str, &str) -> Option<C>) -> 
 
     for seq in vectors["sequences"].as_array().unwrap() {
         let expr = seq["expr"].as_str().unwrap();
-        if let Some(class) = out_of_scope(expr) {
+        if let Some(class) = out_of_scope(expr).filter(|_| !full) {
             *skipped.entry(class).or_default() += 1;
             continue;
         }
@@ -207,6 +208,17 @@ fn compare<C: Calendar>(name: &str, parse: impl Fn(&str, &str) -> Option<C>) -> 
         println!("{failure}");
     }
 
+    if full {
+        assert_eq!(
+            checked,
+            if cfg!(feature = "named-zones") {
+                599
+            } else {
+                431
+            }
+        );
+        return failures.len();
+    }
     for class in [
         "seconds field",
         "last day of month",

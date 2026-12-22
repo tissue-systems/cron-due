@@ -148,3 +148,55 @@ impl Zone {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod serialization {
+    use super::*;
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+
+    impl Serialize for Zone {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self.0 {
+                #[cfg(feature = "named-zones")]
+                Kind::Named(zone) => serializer.serialize_str(zone.name()),
+                Kind::Fixed(offset) => {
+                    let seconds = offset.local_minus_utc();
+                    if seconds % 60 == 0 && seconds.abs() <= 14 * 3600 {
+                        serializer.collect_str(&offset)
+                    } else {
+                        // FixedOffset also allows sub-minute and larger offsets.
+                        serializer.collect_str(&format_args!("seconds:{seconds}"))
+                    }
+                }
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Zone {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let text = String::deserialize(deserializer)?;
+            if let Some(seconds) = text.strip_prefix("seconds:") {
+                return seconds
+                    .parse()
+                    .ok()
+                    .and_then(FixedOffset::east_opt)
+                    .map(Zone::fixed)
+                    .ok_or_else(|| D::Error::custom(ZoneError::InvalidOffset));
+            }
+            text.parse().map_err(D::Error::custom)
+        }
+    }
+
+    #[test]
+    fn offsets_round_trip() {
+        for seconds in [0, 19800, -123, 86399] {
+            let zone = Zone::fixed(FixedOffset::east_opt(seconds).unwrap());
+            let json = serde_json::to_string(&zone).unwrap();
+            let decoded: Zone = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                decoded.offset(DateTime::UNIX_EPOCH).local_minus_utc(),
+                seconds
+            );
+        }
+    }
+}

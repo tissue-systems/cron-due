@@ -112,21 +112,21 @@ impl Schedule {
                     continue;
                 }
                 if first.date() < day && day < final_time.date() {
-                    count += self.hours.len() * self.minutes.len();
+                    count += self.hours.len() * self.minutes.len() * self.seconds.len();
                     continue;
                 }
                 let lower = if first.date() == day {
-                    first.time().num_seconds_from_midnight() / 60 + 1
+                    first.time().num_seconds_from_midnight() + 1
                 } else {
                     0
                 };
                 let upper = if final_time.date() == day {
-                    final_time.time().num_seconds_from_midnight() / 60
+                    final_time.time().num_seconds_from_midnight()
                 } else {
-                    1439
+                    86_399
                 };
                 count += self
-                    .minutes_of_day(lower / 60..=upper / 60)
+                    .seconds_of_day(lower / 3600..=upper / 3600)
                     .filter(|m| (lower..=upper).contains(m))
                     .count() as u64;
             } else {

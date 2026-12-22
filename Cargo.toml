@@ -13,6 +13,8 @@ include = [
     "src/*.rs",
     "examples/*.rs",
     "tests/compatibility.rs",
+    "tests/debian.rs",
+    "tests/debian/*",
     "tests/cronsim/*.py",
     "tests/cronsim/vectors.json",
     "tests/cronsim/LICENSE",
@@ -29,8 +31,12 @@ all-features = true
 [features]
 default = ["named-zones"]
 named-zones = ["dep:chrono-tz"]
+serde = ["dep:serde"]
+jiff = ["dep:jiff"]
 
 [dependencies]
+serde = { version = "1", optional = true }
+jiff = { version = "0.2", optional = true, default-features = false, features = ["std"] }
 chrono = { version = "0.4.39", default-features = false, features = ["std"] }
 chrono-tz = { version = "0.10", optional = true }
 

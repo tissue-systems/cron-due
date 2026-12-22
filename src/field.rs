@@ -56,6 +56,16 @@ impl Atom {
 pub(crate) struct Values(u64);
 
 impl Values {
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    pub(crate) fn insert_weekday(&mut self, name: &str, field: &CronField) -> Result<(), String> {
+        let weekday = parse_atom(name, field)?.ordinal() % 7;
+        self.0 |= 1 << weekday;
+        Ok(())
+    }
+
     pub(crate) fn contains(self, value: u32) -> bool {
         self.0 & (1 << value) != 0
     }
@@ -82,7 +92,7 @@ pub(crate) fn expand_field(spec: &str, field: &CronField) -> Result<Values, Stri
             return Err("empty list item".into());
         }
         let (base, step) = match item.split_once('/') {
-            Some((b, s)) => (b, Some(parse_step(s, field)?)),
+            Some((b, s)) => (b, Some(parse_step(s)?)),
             None => (item, None),
         };
         let (lo, hi) = if base == "*" || (field.any && base == "?") {
@@ -149,15 +159,15 @@ fn parse_num(s: &str, field: &CronField) -> Result<u32, String> {
     Ok(n)
 }
 
-fn parse_step(s: &str, field: &CronField) -> Result<u32, String> {
+fn parse_step(s: &str) -> Result<u32, String> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("step {s:?} is not a number"));
     }
     let n: u32 = s
         .parse()
         .map_err(|_| format!("step {s:?} is out of range"))?;
-    if n == 0 || n > field.max {
-        return Err(format!("step {n} is outside 1-{}", field.max));
+    if n == 0 {
+        return Err("step must be positive".into());
     }
     Ok(n)
 }
