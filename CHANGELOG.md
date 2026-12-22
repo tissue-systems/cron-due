@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 * Parse five-field cron schedules with Debian's day matching rules.
 * Find the last run at or before a UTC instant and the first run strictly after it.
